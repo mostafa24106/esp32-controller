@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP Controller</title>
+<style>
+*{box-sizing:border-box}body{max-width:42rem;margin:auto;padding:1rem;font:1rem/1.5 system-ui;color:#172633;background:#f4f6f7}
+section{padding:1rem;margin:1rem 0;background:white;border-radius:.6rem}button{padding:.7rem 1rem;margin:.2rem;border:1px solid #536775;background:white;border-radius:.4rem;font:inherit}
+button:first-of-type{background:#164a55;color:white}table{width:100%;text-align:left;font-size:clamp(.72rem,3vw,1rem)}th,td{padding:.3rem 0}output{font-weight:bold}pre{white-space:pre-wrap}
+</style>
+<h1>ESP Controller</h1><p id="connection" role="status">Connecting…</p>
+<section><h2>LED and touch</h2><p>LED <output id="led">—</output> · Touches <output id="touches">—</output></p>
+<button id="on">Power ON</button><button id="off">Power OFF</button></section>
+<section><h2>Connected devices</h2><table><thead><tr><th>MAC</th><th>IP</th><th>Allowed</th></tr></thead><tbody id="clients"></tbody></table></section>
+<section><h2>Latency test</h2><button id="measure">Measure 10 requests</button><pre id="results"></pre></section>
+<script>
+const el = id => document.getElementById(id);
+let pendingState = null, measureNext = false, cycles = 0;
+
+// One loop owns all fetches, including button actions. A timer aborts a stalled request.
+async function request(path, options = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const response = await fetch(path, {...options, cache:'no-store', signal:controller.signal});
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    return await response.json();
+  } finally { clearTimeout(timer); }
+}
+async function status() {
+  const state = await request('/api/status');
+  el('led').textContent = state.led;
+  el('touches').textContent = state.touches;
+}
+async function listClients() {
+  const devices = await request('/api/clients');
+  el('clients').textContent = '';
+  for (const device of devices) {
+    const row = el('clients').insertRow();
+    for (const value of [device.mac, device.ip || 'Pending', device.allowed ? 'Yes' : 'No'])
+      row.insertCell().textContent = value;
+  }
+}
+async function measure() {
+  const times = [];
+  for (let i=0; i<10; i++) {
+    const start = performance.now();
+    const state = await request('/api/status');
+    times.push(performance.now()-start);
+    el('led').textContent = state.led;
+    el('touches').textContent = state.touches;
+  }
+  const mean = times.reduce((sum,t) => sum+t,0)/times.length;
+  el('results').textContent = times.map(t=>t.toFixed(1)).join(', ')+' ms\nMean '+mean.toFixed(1)+' ms';
+}
+for (const state of ['on','off']) el(state).onclick = () => {pendingState = state;};
+el('measure').onclick = () => { measureNext = true; el('results').textContent = 'Measuring…'; };
+async function update() {
+  try {
+    if (pendingState !== null) {
+      const state = pendingState;
+      pendingState = null;
+      await request('/api/led',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({state})});
+    }
+    await status();
+    if (cycles++ % 6 === 0) await listClients();
+    if (measureNext) {
+      measureNext = false;
+      try { await measure(); }
+      catch (error) { el('results').textContent = 'Trial interrupted. Repeat the set.'; throw error; }
+    }
+    el('connection').textContent = 'Connected';
+  } catch (error) {
+    el('connection').textContent = 'Update failed ('+error.message+'). Retrying…';
+    el('led').textContent = el('touches').textContent = '—';
+    el('clients').textContent = '';
+    cycles = 0;
+  } finally { setTimeout(update, 350); }
+}
+update();
+</script></html>
